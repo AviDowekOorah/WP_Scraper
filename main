@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-Created on Sun Nov 23 19:04:17 2025
+Created on Sun Nov 23 19:28:48 2025
 
 @author: ADowek
 """
@@ -17,10 +17,10 @@ from bs4 import BeautifulSoup
 import time
 import re
 
-BASE_URL = "SITE_URL"
+BASE_URL = "https://cs.kars4kids.org"
 
 # ---------- Where to save ----------
-DOWNLOADS_DIR = Path.home() / "Downloads" / "FOLDER_NAME"
+DOWNLOADS_DIR = Path.home() / "Downloads" / "cs.kars4kids.org"
 DOWNLOADS_DIR.mkdir(parents=True, exist_ok=True)
 
 # ---------- Selenium setup ----------
@@ -28,13 +28,27 @@ chrome_options = Options()
 chrome_options.add_argument("--headless=new")
 chrome_options.add_argument("--no-sandbox")
 chrome_options.add_argument("--disable-dev-shm-usage")
+
+# Optional speed optimizations (you can comment these out if they cause issues)
+chrome_options.page_load_strategy = "none"  # don't wait for full load
+chrome_options.add_argument("--blink-settings=imagesEnabled=false")
+chrome_prefs = {
+    "profile.managed_default_content_settings.images": 2,
+    "profile.managed_default_content_settings.stylesheets": 2,
+    "profile.managed_default_content_settings.fonts": 2,
+}
+chrome_options.add_experimental_option("prefs", chrome_prefs)
+
 driver = webdriver.Chrome(options=chrome_options)
+driver.set_page_load_timeout(60)  # cap page load at 30s
 
 visited = set()
 queue = deque([BASE_URL])
 
+
 def is_same_domain(url: str) -> bool:
     return urlparse(url).netloc == urlparse(BASE_URL).netloc
+
 
 def looks_like_article(url: str) -> bool:
     """Heuristic: skip category/archive, keep posts & pages."""
@@ -51,11 +65,13 @@ def looks_like_article(url: str) -> bool:
         return True
     return False
 
+
 def slug_from_url(url: str) -> str:
     path = urlparse(url).path.rstrip("/")
     slug = path.split("/")[-1] or "index"
     slug = re.sub(r"[^a-zA-Z0-9_-]+", "_", slug)
     return slug
+
 
 def get_category_paths(soup: BeautifulSoup):
     """
@@ -75,6 +91,7 @@ def get_category_paths(soup: BeautifulSoup):
         if after:
             cat_paths.add(after)
     return sorted(cat_paths)
+
 
 def save_article(url: str, title: str, content: str, category_paths):
     """
@@ -103,6 +120,28 @@ def save_article(url: str, title: str, content: str, category_paths):
 
         print(f"      Saved: {file_path}")
 
+
+def load_page_safely(url: str):
+    """Load a page with hard timeout protection."""
+    try:
+        driver.get(url)
+        # give JS a short window to run; adjust if needed
+        time.sleep(2)
+        return driver.page_source
+    except TimeoutException:
+        print("     TIMEOUT: stopping load and using partial page…")
+        try:
+            # Stop loading like clicking the browser's X
+            driver.execute_script("window.stop();")
+            return driver.page_source
+        except Exception as e:
+            print("     HARD FAIL on:", url, "->", e)
+            return None
+    except Exception as e:
+        print("     Error loading:", url, "->", e)
+        return None
+
+
 # ---------- Crawl ----------
 while queue:
     url = queue.popleft()
@@ -111,13 +150,8 @@ while queue:
     visited.add(url)
     print("Visiting:", url)
 
-    try:
-        driver.get(url)
-        # allow JS to populate #site-container
-        time.sleep(2)
-        html = driver.page_source
-    except TimeoutException:
-        print("  -> timeout")
+    html = load_page_safely(url)
+    if not html:
         continue
 
     soup = BeautifulSoup(html, "html.parser")
@@ -134,7 +168,16 @@ while queue:
         continue
 
     # Let trafilatura find the main article content
-    extracted = trafilatura.extract(html, include_formatting=False, include_links=False)
+    try:
+        extracted = trafilatura.extract(
+            html,
+            include_formatting=False,
+            include_links=False
+        )
+    except Exception as e:
+        print("     Trafilatura error on", url, "->", e)
+        continue
+
     if not extracted:
         continue
 
