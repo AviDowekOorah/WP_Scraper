@@ -1,0 +1,154 @@
+# -*- coding: utf-8 -*-
+"""
+Created on Sun Nov 23 19:04:17 2025
+
+@author: ADowek
+"""
+
+import os
+from pathlib import Path
+from selenium import webdriver
+from selenium.webdriver.chrome.options import Options
+from selenium.common.exceptions import TimeoutException
+from urllib.parse import urljoin, urlparse
+from collections import deque
+import trafilatura
+from bs4 import BeautifulSoup
+import time
+import re
+
+BASE_URL = "https://cs.kars4kids.org"
+
+# ---------- Where to save ----------
+DOWNLOADS_DIR = Path.home() / "Downloads" / "cs.kars4kids.org"
+DOWNLOADS_DIR.mkdir(parents=True, exist_ok=True)
+
+# ---------- Selenium setup ----------
+chrome_options = Options()
+chrome_options.add_argument("--headless=new")
+chrome_options.add_argument("--no-sandbox")
+chrome_options.add_argument("--disable-dev-shm-usage")
+driver = webdriver.Chrome(options=chrome_options)
+
+visited = set()
+queue = deque([BASE_URL])
+
+def is_same_domain(url: str) -> bool:
+    return urlparse(url).netloc == urlparse(BASE_URL).netloc
+
+def looks_like_article(url: str) -> bool:
+    """Heuristic: skip category/archive, keep posts & pages."""
+    path = urlparse(url).path.lower()
+    if any(path.endswith(ext) for ext in (".css", ".js", ".png", ".jpg", ".jpeg", ".gif", ".svg")):
+        return False
+    if "/category/" in path:
+        return False
+    # WordPress posts often have /YYYY/MM/DD/ in permalink
+    if re.search(r"/20\d{2}/\d{2}/\d{2}/", path):
+        return True
+    # Otherwise, treat single top-level pages (like /training/) as content
+    if path.count("/") <= 2 and path not in ("/", ""):
+        return True
+    return False
+
+def slug_from_url(url: str) -> str:
+    path = urlparse(url).path.rstrip("/")
+    slug = path.split("/")[-1] or "index"
+    slug = re.sub(r"[^a-zA-Z0-9_-]+", "_", slug)
+    return slug
+
+def get_category_paths(soup: BeautifulSoup):
+    """
+    Find category URLs on the page and return their path parts
+    (e.g. ['admire/emails', 'k4k-donations']).
+    """
+    cat_paths = set()
+    for a in soup.find_all("a", href=True):
+        href = a["href"]
+        if not is_same_domain(href):
+            continue
+        if "/category/" not in href:
+            continue
+        path = urlparse(href).path
+        # everything after /category/
+        after = path.split("/category/", 1)[-1].strip("/")
+        if after:
+            cat_paths.add(after)
+    return sorted(cat_paths)
+
+def save_article(url: str, title: str, content: str, category_paths):
+    """
+    Save article text into Downloads, under folders matching category paths.
+    If no categories are found, save under '_uncategorized'.
+    """
+    if not category_paths:
+        category_paths = ["_uncategorized"]
+
+    slug = slug_from_url(url)
+
+    for cat_path in category_paths:
+        # build nested folder path from category path
+        parts = [p for p in cat_path.split("/") if p]
+        folder = DOWNLOADS_DIR.joinpath(*parts)
+        folder.mkdir(parents=True, exist_ok=True)
+
+        file_path = folder / f"{slug}.txt"
+
+        with open(file_path, "w", encoding="utf-8") as f:
+            f.write(f"URL: {url}\n")
+            f.write(f"Title: {title}\n")
+            f.write(f"Categories: {', '.join(category_paths)}\n")
+            f.write("\n")
+            f.write(content)
+
+        print(f"      Saved: {file_path}")
+
+# ---------- Crawl ----------
+while queue:
+    url = queue.popleft()
+    if url in visited:
+        continue
+    visited.add(url)
+    print("Visiting:", url)
+
+    try:
+        driver.get(url)
+        # allow JS to populate #site-container
+        time.sleep(2)
+        html = driver.page_source
+    except TimeoutException:
+        print("  -> timeout")
+        continue
+
+    soup = BeautifulSoup(html, "html.parser")
+    title = soup.title.string.strip() if soup.title else ""
+
+    # Crawl more links (from rendered DOM)
+    for a in soup.find_all("a", href=True):
+        link = urljoin(url, a["href"])
+        if is_same_domain(link) and link not in visited:
+            queue.append(link)
+
+    # Only try to extract content from things that look like articles/pages
+    if not looks_like_article(url):
+        continue
+
+    # Let trafilatura find the main article content
+    extracted = trafilatura.extract(html, include_formatting=False, include_links=False)
+    if not extracted:
+        continue
+
+    # Filter out junk: keep only pages with some real length
+    if len(extracted) < 300:   # tweak this threshold as needed
+        continue
+
+    category_paths = get_category_paths(soup)
+
+    print("  -> Article found:", title or url)
+    print("     Categories:", category_paths or ["_uncategorized"])
+    save_article(url, title or url, extracted, category_paths)
+
+driver.quit()
+
+print("\nDone.")
+print("Files saved under:", DOWNLOADS_DIR)
