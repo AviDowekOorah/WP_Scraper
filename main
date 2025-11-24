@@ -17,10 +17,10 @@ from bs4 import BeautifulSoup
 import time
 import re
 
-BASE_URL = "https://cs.kars4kids.org"
+BASE_URL = "SITE_URL"
 
 # ---------- Where to save ----------
-DOWNLOADS_DIR = Path.home() / "Downloads" / "cs.kars4kids.org"
+DOWNLOADS_DIR = Path.home() / "Downloads" / "FOLDER_NAME"
 DOWNLOADS_DIR.mkdir(parents=True, exist_ok=True)
 
 # ---------- Selenium setup ----------
